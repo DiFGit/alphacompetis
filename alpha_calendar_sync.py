@@ -218,11 +218,21 @@ def scrape_events():
             continue
         if any(x in name for x in ["COMPETITIONS CALENDAR", "Check the official"]):
             continue
-        sibling = tag.find_next_sibling()
-        date_text, location = "", ""
-        if sibling:
-            strongs = sibling.find_all("strong")
-            date_text, location = extract_date_and_location(strongs)
+        # Em vez de olhar só para o próximo irmão direto do <h2> do título,
+        # percorremos TODOS os elementos seguintes no documento (find_all_next
+        # atravessa a árvore toda, não só irmãos ao mesmo nível) até ao
+        # próximo <h1>/<h2>, e recolhemos qualquer <strong> encontrado pelo
+        # caminho. Isto porque pelo menos uma prova de 2027 ("The Clash by
+        # 16.9 Crossfit") usa um template de página diferente (tem imagem e
+        # link para o Instagram antes do título) em que o bloco da data não
+        # é um irmão direto do título — com find_next_sibling() ficava
+        # sempre sem nenhum <strong>, e a prova era descartada em silêncio.
+        strongs = []
+        for nxt in tag.find_all_next(["h1", "h2", "strong"]):
+            if nxt.name in ("h1", "h2"):
+                break
+            strongs.append(nxt)
+        date_text, location = extract_date_and_location(strongs)
         if not date_text:
             continue
         start, end = parse_dates(date_text, year=current_year)
