@@ -102,7 +102,7 @@ MONTH_MAP = {
     "september": 9, "october": 10, "november": 11, "december": 12,
 }
 
-def parse_dates(date_text, year=2026):
+def parse_dates(date_text, year):
     text = date_text.strip().lower()
     months_found = [m for m in MONTH_MAP if m in text]
     numbers = list(map(int, re.findall(r"\d+", text)))
@@ -142,15 +142,28 @@ def scrape_events():
     soup = BeautifulSoup(resp_content, "html.parser")
     events = []
     today = date.today()
-    for h2 in soup.find_all("h2"):
-        name = h2.get_text(strip=True)
+    # O site agrupa as provas por ano num cabeçalho <h1> próprio (ex.: "2026
+    # COMPETITION CALENDAR", "2027 COMPETITION CALENDAR"), separado do nome
+    # da prova e do mês (ambos em <h2>) — por isso é preciso percorrer <h1> e
+    # <h2> juntos, na ordem em que aparecem no documento, para saber a que
+    # ano pertence cada prova. Sem isto, todas as provas eram assumidas como
+    # sendo de um único ano fixo, pelo que qualquer prova de um ano seguinte
+    # (ex.: 2027) ficava com a data errada e era descartada como "passada".
+    current_year = today.year
+    for tag in soup.find_all(["h1", "h2"]):
+        if tag.name == "h1":
+            year_match = re.search(r"(20\d{2})", tag.get_text(strip=True))
+            if year_match:
+                current_year = int(year_match.group(1))
+            continue
+        name = tag.get_text(strip=True)
         if not name or len(name) < 3:
             continue
         if name.upper() in [m.upper() for m in MONTH_MAP]:
             continue
         if any(x in name for x in ["COMPETITIONS CALENDAR", "Check the official"]):
             continue
-        sibling = h2.find_next_sibling()
+        sibling = tag.find_next_sibling()
         date_text = location = ""
         if sibling:
             strongs = sibling.find_all("strong")
@@ -160,12 +173,26 @@ def scrape_events():
                 # Throwdown" tinha 3 <strong> em vez de 2 — verificado em
                 # 18/08/2026) — usar sempre o último evita apanhar lixo como
                 # localização.
-                date_text, location = strongs[0].get_text(strip=True), strongs[-1].get_text(strip=True)
+                location = strongs[-1].get_text(strip=True)
+                # Normalmente a data inteira (dia + mês) vem num único
+                # fragmento inicial. Mas pelo menos uma prova de 2027 ("The
+                # Clash by 16.9 Crossfit") tem o dia e o mês em fragmentos
+                # <strong> separados antes da localização — por isso juntamos
+                # todos os fragmentos iniciais até (e incluindo) o primeiro
+                # que contenha o nome de um mês, em vez de assumir sempre que
+                # o primeiro fragmento já tem a data completa.
+                date_parts = []
+                for frag in strongs[:-1]:
+                    frag_text = frag.get_text(strip=True)
+                    date_parts.append(frag_text)
+                    if any(mo in frag_text.lower() for mo in MONTH_MAP):
+                        break
+                date_text = " ".join(date_parts)
             elif len(strongs) == 1:
                 date_text = strongs[0].get_text(strip=True)
         if not date_text:
             continue
-        start, end = parse_dates(date_text)
+        start, end = parse_dates(date_text, year=current_year)
         if not start or end < today:
             continue
         events.append({"name": name, "date_text": date_text, "location": location, "start": start, "end": end})

@@ -296,9 +296,8 @@ document.getElementById('statPast').textContent = EVENTS.filter(e => isPast(e.st
 
 const map = L.map('map', { worldCopyJump: true, zoomControl: true }).setView([44, 4], 4);
 
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.png?key=cb1_529k_1_160d506c30c6f15589108614', {
   attribution: '&copy; OpenStreetMap &copy; CARTO',
-  subdomains: 'abcd',
   maxZoom: 19
 }).addTo(map);
 
