@@ -119,60 +119,60 @@ def parse_dates(date_text, year):
     return (date(year, m1, nb[0]) if nb else date(year, m1, 1),
             date(year, m2, na[-1]) if na else date(year, m2, 1))
 
-def extract_date_and_location(strongs):
+def split_date_location_text(text):
     """
-    Lê os fragmentos <strong> de uma prova e devolve (date_text, location).
+    Separa data e localização de um bloco de texto onde o site as cola
+    sem espaço nem separador (ex.: "22, 23 & 24 JANUARYLEÓN (SPAIN)",
+    "17 & 18 APRILVITORIA (SPAIN)") — confirmado por inspeção direta do
+    DOM renderizado (Playwright/Claude in Chrome) em várias provas reais.
 
-    O site não é consistente no número de fragmentos nem na forma como
-    separa data e localização:
-    - O caso normal são 2 fragmentos: data completa (ex. "24 OCTOBER") e
-      localização (ex. "URDULIZ (SPAIN)").
-    - Algumas provas têm fragmentos extra sem informação útil (ex. "JOIN
-      THE JUDGES GROUP") — são ignorados por não terem dígitos, nome de
-      mês nem parênteses.
-    - Pelo menos uma prova de 2027 ("The Clash by 16.9 Crossfit") tem o
-      dia e o mês em fragmentos <strong> separados antes da localização.
-    - Noutras provas (ex. "Olivo Arena Games", "Wezone Throwdown") a data
-      e a localização vêm coladas num único fragmento, sem espaço entre
-      elas (ex. "21 & 22 NOVEMBERJAÉN (SPAIN)") — presumivelmente um <br>
-      interno que o HTML não separa em fragmentos <strong> distintos.
-      Isto fazia o scraper gravar a data inteira (incluindo a localização
-      colada) e deixar a localização em branco no calendário.
-
-    Em vez de assumir uma posição fixa, classificamos cada fragmento pelo
-    conteúdo: um fragmento com nome de mês E parênteses é cortado logo a
-    seguir ao nome do mês (a parte que sobra é a localização); um
-    fragmento só com parênteses é localização; um fragmento com dígito ou
-    nome de mês (sem parênteses) é parte da data; o resto é ignorado.
+    Corta logo a seguir à última ocorrência de um nome de mês: tudo antes
+    é a data, tudo depois é a localização.
     """
-    date_parts = []
-    location = ""
-    for frag in strongs:
-        text = frag.get_text(strip=True)
-        if not text:
-            continue
-        lower = text.lower()
-        has_month = any(mo in lower for mo in MONTH_MAP)
-        has_paren = "(" in text and ")" in text
-        has_digit = any(ch.isdigit() for ch in text)
-        if has_month and has_paren:
-            # Fragmento colado: "21 & 22 NOVEMBERJAÉN (SPAIN)" — corta logo
-            # a seguir ao último nome de mês encontrado.
-            last_end = max(
-                lower.rfind(mo) + len(mo) for mo in MONTH_MAP if mo in lower
-            )
-            date_piece, loc_piece = text[:last_end].strip(), text[last_end:].strip()
-            if date_piece:
-                date_parts.append(date_piece)
-            if loc_piece:
-                location = loc_piece
-        elif has_paren:
-            location = text
-        elif has_month or has_digit:
-            date_parts.append(text)
-        # fragmentos sem mês, sem dígito e sem parênteses (ex.: "JOIN THE
-        # JUDGES GROUP") são ignorados.
-    return " ".join(date_parts).strip(), location
+    lower = text.lower()
+    month_end = -1
+    for mo in MONTH_MAP:
+        idx = lower.rfind(mo)
+        if idx != -1:
+            end = idx + len(mo)
+            if end > month_end:
+                month_end = end
+    if month_end == -1:
+        return "", ""
+    return text[:month_end].strip(), text[month_end:].strip()
+
+def extract_date_and_location(title_tag):
+    """
+    Lê a data e a localização de uma prova a partir do(s) <p> dentro do
+    mesmo bloco de coluna (".wp-block-column") do título — não a partir
+    dos fragmentos <strong>.
+
+    Porquê: o padrão normal do site tem a data inteira (dia(s) + mês) e a
+    localização cada uma dentro do seu próprio <strong>, mas confirmámos
+    por inspeção direta do DOM renderizado que pelo menos uma prova ("The
+    Clash by 16.9 Crossfit") tem o mês como texto simples, fora de
+    qualquer <strong> — só o dia e a localização estão a negrito. Uma
+    extração baseada só em <strong> nunca via o mês neste caso, e a prova
+    era descartada em silêncio por parse_dates() não encontrar nenhum
+    mês no texto. Ler o texto completo do parágrafo evita este problema,
+    porque trata o mês da mesma forma esteja ele a negrito ou não.
+
+    Um bloco "JOIN THE JUDGES GROUP" (quando existe) fica sempre numa
+    coluna irmã separada, não dentro desta coluna, por isso nunca entra
+    nesta extração — não é preciso filtrá-lo à parte.
+    """
+    container = title_tag.find_parent(class_=lambda c: c and "wp-block-column" in c)
+    if container is None:
+        container = title_tag.parent
+    paragraphs = [p.get_text(strip=True) for p in container.find_all("p")]
+    text = " ".join(p for p in paragraphs if p)
+    if not text:
+        # Site com estrutura diferente da esperada (sem .wp-block-column
+        # nem <p> no container do título) — tenta o irmão direto do
+        # título como última hipótese.
+        sibling = title_tag.find_next_sibling()
+        text = sibling.get_text(strip=True) if sibling else ""
+    return split_date_location_text(text)
 
 def scrape_events():
     log.info(f"A fazer scraping de {URL}")
@@ -218,21 +218,7 @@ def scrape_events():
             continue
         if any(x in name for x in ["COMPETITIONS CALENDAR", "Check the official"]):
             continue
-        # Em vez de olhar só para o próximo irmão direto do <h2> do título,
-        # percorremos TODOS os elementos seguintes no documento (find_all_next
-        # atravessa a árvore toda, não só irmãos ao mesmo nível) até ao
-        # próximo <h1>/<h2>, e recolhemos qualquer <strong> encontrado pelo
-        # caminho. Isto porque pelo menos uma prova de 2027 ("The Clash by
-        # 16.9 Crossfit") usa um template de página diferente (tem imagem e
-        # link para o Instagram antes do título) em que o bloco da data não
-        # é um irmão direto do título — com find_next_sibling() ficava
-        # sempre sem nenhum <strong>, e a prova era descartada em silêncio.
-        strongs = []
-        for nxt in tag.find_all_next(["h1", "h2", "strong"]):
-            if nxt.name in ("h1", "h2"):
-                break
-            strongs.append(nxt)
-        date_text, location = extract_date_and_location(strongs)
+        date_text, location = extract_date_and_location(tag)
         if not date_text:
             continue
         start, end = parse_dates(date_text, year=current_year)
