@@ -202,6 +202,19 @@
   }
   .leaflet-control-attribution a { color: var(--ink-secondary) !important; }
 
+  .year-toggle { display: flex; gap: 6px; }
+  .year-btn {
+    background: var(--surface-raised); color: var(--ink-secondary);
+    border: 1px solid var(--border); border-radius: 6px;
+    font-family: inherit; font-size: 12.5px; font-weight: 700; padding: 5px 12px;
+    cursor: pointer; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .year-btn:hover { color: var(--ink-primary); border-color: var(--ink-muted); }
+  .year-btn.active {
+    background: var(--accent); color: var(--surface); border-color: var(--accent);
+    box-shadow: 0 0 10px var(--accent-glow);
+  }
+
   .body-row { position: relative; }
   .list-toggle {
     position: fixed; top: 14px; right: 14px; z-index: 2147483647;
@@ -222,6 +235,7 @@
       <h1 id="pageTitle">Alpha Competitions Calendar</h1>
       <div class="meta" id="subtitle"></div>
     </div>
+    <div class="year-toggle" id="yearToggle"></div>
     <div class="stats">
       <div><b id="statUpcoming">0</b><span class="dot upcoming"></span><span id="lblUpcoming">upcoming</span></div>
       <div><b id="statPast">0</b><span class="dot past"></span><span id="lblPast">completed</span></div>
@@ -270,16 +284,7 @@ toggleBtn.addEventListener('click', () => {
 });
 document.querySelector('.body-row').appendChild(toggleBtn);
 
-
-document.getElementById('subtitle').textContent = T.subtitle(EVENTS.length);
 document.getElementById('updated').textContent = T.updated(LAST_UPDATED);
-
-if (NO_LOCATION.length) {
-  document.getElementById('noLocNote').textContent =
-    T.noLoc(NO_LOCATION.length) + NO_LOCATION.map(e => e.summary).join(', ');
-} else {
-  document.getElementById('noLocNote').style.display = 'none';
-}
 
 function isPast(iso) { return new Date(iso) < TODAY; }
 function fmtDate(iso) {
@@ -290,9 +295,7 @@ function monthLabel(iso) {
   const d = new Date(iso);
   return d.toLocaleDateString(LOCALE, { month: 'long', year: 'numeric', timeZone: 'UTC' });
 }
-
-document.getElementById('statUpcoming').textContent = EVENTS.filter(e => !isPast(e.start)).length;
-document.getElementById('statPast').textContent = EVENTS.filter(e => isPast(e.start)).length;
+function yearOf(iso) { return parseInt(iso.slice(0, 4), 10); }
 
 const map = L.map('map', { worldCopyJump: true, zoomControl: true }).setView([44, 4], 4);
 
@@ -301,80 +304,139 @@ L.tileLayer('https://basemaps.cartocdn.com/rastertiles/dark_all/{z}/{x}/{y}{r}.p
   maxZoom: 19
 }).addTo(map);
 
-// group events by location
-const groups = {};
-EVENTS.forEach(e => {
-  const key = e.lat.toFixed(3) + ',' + e.lon.toFixed(3);
-  if (!groups[key]) groups[key] = { lat: e.lat, lon: e.lon, location: e.location, events: [] };
-  groups[key].events.push(e);
-});
-Object.values(groups).forEach(g => g.events.sort((a, b) => a.start.localeCompare(b.start)));
+const markersLayer = L.layerGroup().addTo(map);
+let markersByKey = {};
 
-const markersByKey = {};
+// Anos disponíveis, derivados dos próprios dados (nunca hardcoded) — assim
+// que houver provas de 2028 no calendário, aparece sozinho um botão "2028",
+// sem ser preciso tocar neste ficheiro.
+const YEARS = [...new Set([...EVENTS, ...NO_LOCATION].map(e => yearOf(e.start)))].sort((a, b) => a - b);
 
-Object.entries(groups).forEach(([key, g]) => {
-  const nextEvent = g.events.find(e => !isPast(e.start));
-  const allPast = !nextEvent;
-  const count = g.events.length;
-  const size = count > 1 ? 26 : 16;
-  const cls = 'marker-dot' + (allPast ? ' past' : '') + (!allPast && count === 1 ? ' pulse' : '');
+const yearParam = parseInt(params.get('year'), 10);
+const todayYear = TODAY.getUTCFullYear();
+let selectedYear = YEARS.includes(yearParam) ? yearParam :
+  (YEARS.includes(todayYear) ? todayYear : (YEARS.find(y => y >= todayYear) ?? YEARS[YEARS.length - 1]));
 
-  const icon = L.divIcon({
-    className: '',
-    html: '<div class="marker-wrap" style="width:' + (size + 16) + 'px;height:' + (size + 16) + 'px;position:relative;">' +
-          '<div class="' + cls + '" style="width:' + size + 'px;height:' + size + 'px;position:relative;">' +
-          (count > 1 ? count : '') + '</div></div>',
-    iconSize: [size + 16, size + 16],
-    iconAnchor: [(size + 16) / 2, (size + 16) / 2]
+const yearToggleEl = document.getElementById('yearToggle');
+YEARS.forEach(y => {
+  const btn = document.createElement('button');
+  btn.className = 'year-btn';
+  btn.textContent = String(y);
+  btn.dataset.year = y;
+  btn.addEventListener('click', () => {
+    selectedYear = y;
+    updateYearButtons();
+    renderYear(selectedYear);
   });
-
-  const marker = L.marker([g.lat, g.lon], { icon }).addTo(map);
-  markersByKey[key] = marker;
-
-  const popupHtml =
-    '<div class="popup-title">' + g.location.replace(/\s*\(.*\)/, '') + '</div>' +
-    g.events.map(e => {
-      const past = isPast(e.start);
-      return '<div class="popup-event' + (past ? ' is-past' : '') + '">' +
-        '<div class="name">' + e.summary + (!past && e === nextEvent ? '<span class="badge">' + T.next + '</span>' : '') + '</div>' +
-        '<div class="date">' + fmtDate(e.start) + '</div></div>';
-    }).join('');
-
-  marker.bindPopup(popupHtml, { maxWidth: 280 });
-  g._key = key;
+  yearToggleEl.appendChild(btn);
 });
 
-const bounds = Object.values(groups).map(g => [g.lat, g.lon]);
-if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 7 });
+function updateYearButtons() {
+  yearToggleEl.querySelectorAll('.year-btn').forEach(b => {
+    b.classList.toggle('active', parseInt(b.dataset.year, 10) === selectedYear);
+  });
+}
 
-// sidebar list, grouped by month, chronological
-const sidebar = document.getElementById('sidebar');
-const sorted = [...EVENTS].sort((a, b) => a.start.localeCompare(b.start));
-let currentMonth = null;
-sorted.forEach(e => {
-  const m = monthLabel(e.start);
-  if (m !== currentMonth) {
-    currentMonth = m;
-    const h = document.createElement('div');
-    h.className = 'month-heading';
-    h.textContent = m;
-    sidebar.appendChild(h);
+function renderYear(year) {
+  const yearEvents = EVENTS.filter(e => yearOf(e.start) === year);
+  const yearNoLocation = NO_LOCATION.filter(e => yearOf(e.start) === year);
+
+  document.getElementById('subtitle').textContent = T.subtitle(yearEvents.length);
+  document.getElementById('statUpcoming').textContent = yearEvents.filter(e => !isPast(e.start)).length;
+  document.getElementById('statPast').textContent = yearEvents.filter(e => isPast(e.start)).length;
+
+  if (yearNoLocation.length) {
+    document.getElementById('noLocNote').textContent =
+      T.noLoc(yearNoLocation.length) + yearNoLocation.map(e => e.summary).join(', ');
+    document.getElementById('noLocNote').style.display = '';
+  } else {
+    document.getElementById('noLocNote').style.display = 'none';
   }
-  const row = document.createElement('div');
-  const past = isPast(e.start);
-  row.className = 'event-row' + (past ? ' is-past' : '');
-  row.innerHTML = '<div class="name">' + e.summary + '</div>' +
-                   '<div class="sub">' + fmtDate(e.start) + ' · ' + e.location.replace(/\s*\(.*\)/, '') + '</div>';
-  row.addEventListener('click', () => {
+
+  markersLayer.clearLayers();
+  markersByKey = {};
+
+  // group this year's events by location
+  const groups = {};
+  yearEvents.forEach(e => {
     const key = e.lat.toFixed(3) + ',' + e.lon.toFixed(3);
-    const marker = markersByKey[key];
-    if (marker) {
-      map.flyTo([e.lat, e.lon], 8, { duration: 0.6 });
-      setTimeout(() => marker.openPopup(), 650);
-    }
+    if (!groups[key]) groups[key] = { lat: e.lat, lon: e.lon, location: e.location, events: [] };
+    groups[key].events.push(e);
   });
-  sidebar.appendChild(row);
-});
+  Object.values(groups).forEach(g => g.events.sort((a, b) => a.start.localeCompare(b.start)));
+
+  Object.entries(groups).forEach(([key, g]) => {
+    const nextEvent = g.events.find(e => !isPast(e.start));
+    const allPast = !nextEvent;
+    const count = g.events.length;
+    const size = count > 1 ? 26 : 16;
+    const cls = 'marker-dot' + (allPast ? ' past' : '') + (!allPast && count === 1 ? ' pulse' : '');
+
+    const icon = L.divIcon({
+      className: '',
+      html: '<div class="marker-wrap" style="width:' + (size + 16) + 'px;height:' + (size + 16) + 'px;position:relative;">' +
+            '<div class="' + cls + '" style="width:' + size + 'px;height:' + size + 'px;position:relative;">' +
+            (count > 1 ? count : '') + '</div></div>',
+      iconSize: [size + 16, size + 16],
+      iconAnchor: [(size + 16) / 2, (size + 16) / 2]
+    });
+
+    const marker = L.marker([g.lat, g.lon], { icon });
+    marker.addTo(markersLayer);
+    markersByKey[key] = marker;
+
+    const popupHtml =
+      '<div class="popup-title">' + g.location.replace(/\s*\(.*\)/, '') + '</div>' +
+      g.events.map(e => {
+        const past = isPast(e.start);
+        return '<div class="popup-event' + (past ? ' is-past' : '') + '">' +
+          '<div class="name">' + e.summary + (!past && e === nextEvent ? '<span class="badge">' + T.next + '</span>' : '') + '</div>' +
+          '<div class="date">' + fmtDate(e.start) + '</div></div>';
+      }).join('');
+
+    marker.bindPopup(popupHtml, { maxWidth: 280 });
+  });
+
+  const bounds = Object.values(groups).map(g => [g.lat, g.lon]);
+  if (bounds.length) {
+    map.fitBounds(bounds, { padding: [30, 30], maxZoom: 7 });
+  } else {
+    map.setView([44, 4], 4);
+  }
+
+  // sidebar list, grouped by month, chronological
+  const sidebar = document.getElementById('sidebar');
+  sidebar.innerHTML = '';
+  const sorted = [...yearEvents].sort((a, b) => a.start.localeCompare(b.start));
+  let currentMonth = null;
+  sorted.forEach(e => {
+    const m = monthLabel(e.start);
+    if (m !== currentMonth) {
+      currentMonth = m;
+      const h = document.createElement('div');
+      h.className = 'month-heading';
+      h.textContent = m;
+      sidebar.appendChild(h);
+    }
+    const row = document.createElement('div');
+    const past = isPast(e.start);
+    row.className = 'event-row' + (past ? ' is-past' : '');
+    row.innerHTML = '<div class="name">' + e.summary + '</div>' +
+                     '<div class="sub">' + fmtDate(e.start) + ' · ' + e.location.replace(/\s*\(.*\)/, '') + '</div>';
+    row.addEventListener('click', () => {
+      const key = e.lat.toFixed(3) + ',' + e.lon.toFixed(3);
+      const marker = markersByKey[key];
+      if (marker) {
+        map.flyTo([e.lat, e.lon], 8, { duration: 0.6 });
+        setTimeout(() => marker.openPopup(), 650);
+      }
+    });
+    sidebar.appendChild(row);
+  });
+}
+
+updateYearButtons();
+renderYear(selectedYear);
 </script>
 </body>
 </html>
