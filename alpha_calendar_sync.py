@@ -119,6 +119,61 @@ def parse_dates(date_text, year):
     return (date(year, m1, nb[0]) if nb else date(year, m1, 1),
             date(year, m2, na[-1]) if na else date(year, m2, 1))
 
+def extract_date_and_location(strongs):
+    """
+    Lê os fragmentos <strong> de uma prova e devolve (date_text, location).
+
+    O site não é consistente no número de fragmentos nem na forma como
+    separa data e localização:
+    - O caso normal são 2 fragmentos: data completa (ex. "24 OCTOBER") e
+      localização (ex. "URDULIZ (SPAIN)").
+    - Algumas provas têm fragmentos extra sem informação útil (ex. "JOIN
+      THE JUDGES GROUP") — são ignorados por não terem dígitos, nome de
+      mês nem parênteses.
+    - Pelo menos uma prova de 2027 ("The Clash by 16.9 Crossfit") tem o
+      dia e o mês em fragmentos <strong> separados antes da localização.
+    - Noutras provas (ex. "Olivo Arena Games", "Wezone Throwdown") a data
+      e a localização vêm coladas num único fragmento, sem espaço entre
+      elas (ex. "21 & 22 NOVEMBERJAÉN (SPAIN)") — presumivelmente um <br>
+      interno que o HTML não separa em fragmentos <strong> distintos.
+      Isto fazia o scraper gravar a data inteira (incluindo a localização
+      colada) e deixar a localização em branco no calendário.
+
+    Em vez de assumir uma posição fixa, classificamos cada fragmento pelo
+    conteúdo: um fragmento com nome de mês E parênteses é cortado logo a
+    seguir ao nome do mês (a parte que sobra é a localização); um
+    fragmento só com parênteses é localização; um fragmento com dígito ou
+    nome de mês (sem parênteses) é parte da data; o resto é ignorado.
+    """
+    date_parts = []
+    location = ""
+    for frag in strongs:
+        text = frag.get_text(strip=True)
+        if not text:
+            continue
+        lower = text.lower()
+        has_month = any(mo in lower for mo in MONTH_MAP)
+        has_paren = "(" in text and ")" in text
+        has_digit = any(ch.isdigit() for ch in text)
+        if has_month and has_paren:
+            # Fragmento colado: "21 & 22 NOVEMBERJAÉN (SPAIN)" — corta logo
+            # a seguir ao último nome de mês encontrado.
+            last_end = max(
+                lower.rfind(mo) + len(mo) for mo in MONTH_MAP if mo in lower
+            )
+            date_piece, loc_piece = text[:last_end].strip(), text[last_end:].strip()
+            if date_piece:
+                date_parts.append(date_piece)
+            if loc_piece:
+                location = loc_piece
+        elif has_paren:
+            location = text
+        elif has_month or has_digit:
+            date_parts.append(text)
+        # fragmentos sem mês, sem dígito e sem parênteses (ex.: "JOIN THE
+        # JUDGES GROUP") são ignorados.
+    return " ".join(date_parts).strip(), location
+
 def scrape_events():
     log.info(f"A fazer scraping de {URL}")
     from playwright.sync_api import sync_playwright
@@ -164,32 +219,10 @@ def scrape_events():
         if any(x in name for x in ["COMPETITIONS CALENDAR", "Check the official"]):
             continue
         sibling = tag.find_next_sibling()
-        date_text = location = ""
+        date_text, location = "", ""
         if sibling:
             strongs = sibling.find_all("strong")
-            if len(strongs) >= 2:
-                # A localização é sempre o último fragmento <strong>. O site da
-                # Alpha ocasionalmente tem fragmentos extra a meio (ex.: "Swiss
-                # Throwdown" tinha 3 <strong> em vez de 2 — verificado em
-                # 18/08/2026) — usar sempre o último evita apanhar lixo como
-                # localização.
-                location = strongs[-1].get_text(strip=True)
-                # Normalmente a data inteira (dia + mês) vem num único
-                # fragmento inicial. Mas pelo menos uma prova de 2027 ("The
-                # Clash by 16.9 Crossfit") tem o dia e o mês em fragmentos
-                # <strong> separados antes da localização — por isso juntamos
-                # todos os fragmentos iniciais até (e incluindo) o primeiro
-                # que contenha o nome de um mês, em vez de assumir sempre que
-                # o primeiro fragmento já tem a data completa.
-                date_parts = []
-                for frag in strongs[:-1]:
-                    frag_text = frag.get_text(strip=True)
-                    date_parts.append(frag_text)
-                    if any(mo in frag_text.lower() for mo in MONTH_MAP):
-                        break
-                date_text = " ".join(date_parts)
-            elif len(strongs) == 1:
-                date_text = strongs[0].get_text(strip=True)
+            date_text, location = extract_date_and_location(strongs)
         if not date_text:
             continue
         start, end = parse_dates(date_text, year=current_year)
